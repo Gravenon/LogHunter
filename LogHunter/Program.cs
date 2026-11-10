@@ -1,50 +1,80 @@
 ﻿// See https://aka.ms/new-console-template for more information
 using System;
-using System.IO; 
-    
+using System.IO;
+using LogHunter;
+
 Console.WriteLine("Hello, its a LogHunter v0.1\nWelcome to the LogHunter console app!\nI'm Ready To Work!\n");
 
 string pathFile = @"/Users/dnitrijsburlakovs/RiderProjects/LogHunter/LogHunter/auth.log";
+const int threshold = 5;
 
-Dictionary<string, int> ipChecks = new Dictionary<string, int>();
+string[] lines = ReadLogFile(pathFile);
+var stats = ProcessLog(lines);
+PrintSummary(stats);
 
-int totalEvents;
-int failedEvents = 0; 
-int successEvents = 0;
 
-string[] readLines = File.ReadAllLines(pathFile);
-
-foreach (string line in readLines)
+static string[] ReadLogFile(string filename)
 {
-    Console.WriteLine(line);
-    if(line.Contains("Failed password "))
+    string[] readLines = File.ReadAllLines(filename);
+    return readLines;
+}
+
+static LogStatistics ProcessLog(string[] readLines)
+{
+    var stats = new LogStatistics();
+    
+    foreach (string line in readLines)
     {
-        failedEvents++;
+        // Console.WriteLine(line);
+        if(!string.IsNullOrWhiteSpace(line)) stats.TotalEvents++;
         
-        string[] parts = line.Split(' ');
-        string ip = parts[parts.Length - 1];
-        int failsCount = 1;
+        if(line.Contains("Failed password "))
+        {
+            stats.FailedEvents++;
+        
+            string[] parts = line.Split(' ');
+            string ip = parts[parts.Length - 1];
+            int failsCount = 1;
 
-        if (!ipChecks.ContainsKey(ip))
-        {
-            ipChecks.Add(ip, failsCount);
+            if (!stats.IpChecks.ContainsKey(ip))
+            {
+                stats.IpChecks.Add(ip, failsCount);
+            }
+            else
+            {
+                if (stats.IpChecks.TryGetValue(ip, out failsCount)) stats.IpChecks[ip] =  failsCount + 1;
+            }
         }
-        else
-        {
-            if (ipChecks.TryGetValue(ip, out failsCount)) ipChecks[ip] =  failsCount + 1;
-        }
+        else  if(line.Contains("Accepted password")) stats.SuccessEvents++;
     }
-    else  if(line.Contains("Accepted password")) successEvents++;
+    return stats;
 }
 
-totalEvents = readLines.Length;
-Console.WriteLine($"\nTotal events: {totalEvents}\nSuccess Events: {successEvents}\nFailed Events: {failedEvents}");
-
-Console.WriteLine("\nFailed attempts by IP:");
-foreach (var ip in ipChecks)
+static void PrintSummary(LogStatistics result )
 {
-    Console.WriteLine($"{ip.Key} : {ip.Value}");
+    Console.WriteLine($"\nTotal events: {result.TotalEvents}\nSuccess Events: {result.SuccessEvents}\nFailed Events: {result.FailedEvents}");
+    
+    Console.WriteLine("\nFailed attempts by IP:");
+    Console.WriteLine("IP address\tAttempts\tStatus\t\tLevel Risk");
+    
+    AnalyzeIPs(result.IpChecks);
 }
 
+static void AnalyzeIPs(Dictionary<string, int> ipChecks)
+{
+    string status, levelRisk;
+    foreach (var ip in ipChecks)
+    {
+        if (ip.Value >= threshold) status = "Suspicious";
+        else status = "Normal";
+    
+        bool highRisk = ip.Value >= threshold;
+        bool mediumRisk = ip.Value > 3 && ip.Value < threshold ;
 
-
+        if (highRisk) levelRisk = "High Risk";
+        else if (mediumRisk) levelRisk = "Medium Risk";
+        else levelRisk = "Low Risk";
+    
+        Console.WriteLine($"{ip.Key}\t{ip.Value}\t\t{status}\t\t{levelRisk}");
+    }
+}
