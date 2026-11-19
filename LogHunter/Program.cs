@@ -1,9 +1,7 @@
-﻿using System;
-using System.IO;
-using LogHunter;
+﻿using LogHunter;
 using System.Net;
 
-Console.WriteLine("Hello, its a LogHunter v0.1\nWelcome to the LogHunter console app!\nI'm Ready To Work!\n");
+Console.WriteLine("Hello, its a LogHunter v0.2\nWelcome to the LogHunter console app!\nI'm Ready To Work!\n");
 
 string pathFile = @"/Users/dnitrijsburlakovs/RiderProjects/LogHunter/LogHunter/auth.log"; 
 const int threshold = 5;
@@ -11,11 +9,6 @@ const int threshold = 5;
 string[] lines = ReadLogFile(pathFile);
 var stats = ProcessLogs(lines);
 PrintSummary(stats);
-
-// string dateString = "Oct 21 2026 18:30:01";
-// DateTime dateTime = DateTime.Parse(dateString);
-//
-//Console.WriteLine($"Date : {date}");
 
 
 static string[] ReadLogFile(string filename)
@@ -35,9 +28,6 @@ static string[] ReadLogFile(string filename)
 static LogStatistics ProcessLogs(string[] readLines)
 {
     var stats = new LogStatistics();
-    
-    Dictionary<string, List<DateTime>> ipAttempts = new Dictionary<string, List<DateTime>>();
-    
     foreach (string line in readLines)
     {
         Console.WriteLine(PrintLog(line));
@@ -47,61 +37,41 @@ static LogStatistics ProcessLogs(string[] readLines)
         {
             stats.FailedEvents++;
 
-            string? ip = null;
-            string dateString;
-        
-            string[] parts = line.Split(' ');
-            
-            dateString =  $"{parts[0]} {parts[1]} 2026 {parts[2]}";
-            DateTime date =  DateTime.Parse(dateString);
-            
-            for (int i = 0; i < parts.Length; i++)
-            {
-                if (parts[i] == "from" && i + 1 < parts.Length )
-                {
-                    ip = parts[i + 1];
-                    break;
-                }
-            }
+            string? ip = ExtractIp(line);
+            DateTime date = ExtractDate(line);
             
             if (string.IsNullOrWhiteSpace(ip))
-            {
                 continue;
-            }
             
-            int failsCount = 1;
-
-            if (IPAddress.TryParse(ip, out IPAddress ipAddress))
-            {
-                if (!stats.IpChecks.ContainsKey(ip))
-                {
-                    stats.IpChecks.Add(ip, failsCount);
-                    ipAttempts.Add(ip, new List<DateTime>{date});
-                }
-                else
-                {
-                    if (stats.IpChecks.TryGetValue(ip, out failsCount)) stats.IpChecks[ip] = failsCount + 1;
-                    if (ipAttempts.ContainsKey(ip)) ipAttempts[ip].Add(date);
-                }
-            }
+            IpSecurityInfo? ipInfo = GetIpInfo(ip, stats.IpChecks);
+            
+            if(ipInfo == null)
+                continue;
+            
+            ipInfo.FailedAttempts++;
+            ipInfo.FailedTimestamps.Add(date);
+            
         }
-        else  if(line.Contains("Accepted password")) stats.SuccessEvents++;
-    }
-    
-    
-    // Temp Cods
-    
-    foreach (var ip in ipAttempts)
-    {
-        Console.WriteLine($"\nIP: {ip.Key}");
-
-        foreach (var date in ip.Value)
+        else  if(line.Contains("Accepted password"))
         {
-            Console.WriteLine(date);
+            stats.SuccessEvents++;
+
+            string? ip = ExtractIp(line);
+            DateTime date = ExtractDate(line);
+            
+            if (string.IsNullOrWhiteSpace(ip))
+                continue;
+            
+            IpSecurityInfo? ipInfo = GetIpInfo(ip, stats.IpChecks);
+            
+            if(ipInfo == null)
+                continue;
+
+            ipInfo.SuccessfulTimestamps.Add(date);
+            ipInfo.LastSuccessfulLogin = date;
+            
         }
     }
-    
-    
     
     return stats;
 }
@@ -110,32 +80,128 @@ static void PrintSummary(LogStatistics result )
 {
     Console.WriteLine($"\nTotal events: {result.TotalEvents}\nSuccess Events: {result.SuccessEvents}\nFailed Events: {result.FailedEvents}");
     Console.WriteLine("\nFailed attempts by IP:");
-    Console.WriteLine("IP address\tAttempts\tStatus\t\tLevel Risk");
+    Console.WriteLine("IP address\tAttempts\tBrute Force Detector\tThreat Level\tCorrelation");
     
     AnalyzeIPs(result.IpChecks, threshold);
 }
 
-static void AnalyzeIPs(Dictionary<string, int> ipChecks, int  threshold)
+static void AnalyzeIPs(Dictionary<string, IpSecurityInfo> ipChecks,  int threshold)
 {
-    string status, levelRisk;
+    const int mediumThreshold = 30;
+    const int mediumWindowSeconds = 1800;
+    
     foreach (var ip in ipChecks)            //todo change level risk and danger status
     {
-        if (ip.Value >= threshold) status = "Suspicious";
-        else status = "Normal";
-    
-        bool highRisk = ip.Value >= threshold;
-        bool mediumRisk = ip.Value > 3 && ip.Value < threshold ;
+        string status;
+        
+            if (DetectBruteForce(ip.Value.FailedTimestamps, threshold)) 
+                status = "Suspicious";
+            else 
+                status = "Normal";
+        
+        
+        // todo Update Threat Level 
+        /*
+        FailedAttempts    Number of failed attempts
+        LastSuspiciousActivity    Time of the last suspicious event
+        LastSuccessfulLogin    Time of the last successful login
+        ThreatLevel    Current threat level
+        IpAttempts    Timeline of failed attempts
 
-        if (highRisk) levelRisk = "High Risk";
+        May Be save  in a separate file            
+         */
+        
+        
+        string  levelRisk;
+        bool highRisk = DetectBruteForce(ip.Value.FailedTimestamps, threshold);
+        bool mediumRisk = DetectBruteForce(ip.Value.FailedTimestamps, mediumThreshold, mediumWindowSeconds);
+        bool correlatedLogin = false;
+
+        if ((highRisk || mediumRisk) && ip.Value.FailedTimestamps.Count > 0 && ip.Value.LastSuspiciousActivity == null)
+            ip.Value.LastSuspiciousActivity = ip.Value.FailedTimestamps.Last();
+
+        if (ip.Value.LastSuspiciousActivity != null && ip.Value.LastSuccessfulLogin != null)
+        {
+            TimeSpan difference = ip.Value.LastSuccessfulLogin.Value - ip.Value.LastSuspiciousActivity.Value;
+            if (difference > TimeSpan.Zero && difference <= TimeSpan.FromHours(2))
+                correlatedLogin = true;
+            
+        }
+        
+        if (highRisk || correlatedLogin) levelRisk = "High Risk";
         else if (mediumRisk) levelRisk = "Medium Risk";
         else levelRisk = "Low Risk";
     
-        Console.WriteLine($"{ip.Key}\t{ip.Value}\t\t{status}\t\t{levelRisk}");
+        Console.WriteLine($"{ip.Key}\t{ip.Value.FailedAttempts}\t\t{status}\t\t\t\t{levelRisk}\t\t{correlatedLogin}");
     }
+}
+
+
+static bool DetectBruteForce(List<DateTime> attempts, int threshold, int windowSeconds = 60)
+{
+    for (int i = 0; i < attempts.Count; i++)
+    {
+        DateTime windowsStart = attempts[i];
+        int count = 0;
+        
+        for (int j = i; j < attempts.Count; j++)
+        { 
+            TimeSpan diff = attempts[j] - windowsStart; 
+            if (diff.TotalSeconds >= windowSeconds) 
+                break; 
+            
+            count++;
+        }
+        
+        if(count >= threshold)
+            return true;
+    }
+    
+    return false;
 }
 
 
 static string PrintLog(string line)
 {
     return line;
+}
+
+static string? ExtractIp(string line)
+{ 
+    string? ip = null;
+    
+    string[] parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    
+    for (int i = 0; i < parts.Length; i++)
+    {
+        if (parts[i] == "from" && i + 1 < parts.Length )
+        {
+            ip = parts[i + 1];
+            break;
+        }
+    }
+    
+    return ip;
+}
+
+static DateTime ExtractDate(string line)
+{ 
+    string[] parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    string dateString =  $"{parts[0]} {parts[1]} 2026 {parts[2]}"; 
+    
+    return DateTime.Parse(dateString);
+}
+
+static IpSecurityInfo? GetIpInfo(string ip, Dictionary<string, IpSecurityInfo> ipChecks)
+{
+    if (IPAddress.TryParse(ip, out IPAddress _))
+    {
+        if (!ipChecks.ContainsKey(ip))
+        {
+            ipChecks.Add(ip, new IpSecurityInfo());
+        }
+        return ipChecks[ip];
+    }
+    
+    return null;
 }
