@@ -1,9 +1,10 @@
 ﻿using LogHunter;
 using System.Net;
+using Spectre.Console;
 
-Console.WriteLine("Hello, its a LogHunter v0.2\nWelcome to the LogHunter console app!\nI'm Ready To Work!\n");
+Console.WriteLine("Hello, its a LogHunter v0.3\nWelcome to the LogHunter console app!\nI'm Ready To Work!\n");
 
-string pathFile = @"/Users/dnitrijsburlakovs/RiderProjects/LogHunter/LogHunter/auth.log"; 
+string pathFile = @"/Users/dnitrijsburlakovs/RiderProjects/LogHunter/LogHunter/test_auth.log"; 
 const int threshold = 5;
 
 string[] lines = ReadLogFile(pathFile);
@@ -28,9 +29,12 @@ static string[] ReadLogFile(string filename)
 static LogStatistics ProcessLogs(string[] readLines)
 {
     var stats = new LogStatistics();
+    
+    const int mediumThreshold = 30;
+    const int mediumWindowSeconds = 1800;
+    
     foreach (string line in readLines)
     {
-        Console.WriteLine(PrintLog(line));
         if(!string.IsNullOrWhiteSpace(line)) stats.TotalEvents++;
         
         if(line.Contains("Failed password "))
@@ -50,6 +54,29 @@ static LogStatistics ProcessLogs(string[] readLines)
             
             ipInfo.FailedAttempts++;
             ipInfo.FailedTimestamps.Add(date);
+            
+            bool detectCheck = DetectBruteForce(ipInfo.FailedTimestamps, threshold);
+            if (detectCheck && !ipInfo.HighRiskDetected)
+            {
+                ipInfo.HighRiskDetected = true;
+                ipInfo.LastSuspiciousActivity =  date;
+            }
+            else if (!detectCheck)
+            {
+                ipInfo.HighRiskDetected = false;
+            }
+
+            bool mediumDetectCheck = DetectBruteForce(ipInfo.FailedTimestamps, mediumThreshold, mediumWindowSeconds);
+
+            if (mediumDetectCheck && !ipInfo.MediumRiskDetected)
+            {
+                ipInfo.MediumRiskDetected = true;
+                ipInfo.LastSuspiciousActivity = date;
+            }
+            else if (!mediumDetectCheck)
+            {
+                ipInfo.MediumRiskDetected = false;
+            }
             
         }
         else  if(line.Contains("Accepted password"))
@@ -76,94 +103,78 @@ static LogStatistics ProcessLogs(string[] readLines)
     return stats;
 }
 
-static void PrintSummary(LogStatistics result )
-{
-    Console.WriteLine($"\nTotal events: {result.TotalEvents}\nSuccess Events: {result.SuccessEvents}\nFailed Events: {result.FailedEvents}");
-    Console.WriteLine("\nFailed attempts by IP:");
-    Console.WriteLine("IP address\tAttempts\tBrute Force Detector\tThreat Level\tCorrelation");
-    
-    AnalyzeIPs(result.IpChecks, threshold);
-}
-
-static void AnalyzeIPs(Dictionary<string, IpSecurityInfo> ipChecks,  int threshold)
-{
-    const int mediumThreshold = 30;
-    const int mediumWindowSeconds = 1800;
-    
-    foreach (var ip in ipChecks)            //todo change level risk and danger status
-    {
-        string status;
-        
-            if (DetectBruteForce(ip.Value.FailedTimestamps, threshold)) 
-                status = "Suspicious";
-            else 
-                status = "Normal";
-        
-        
-        // todo Update Threat Level 
-        /*
-        FailedAttempts    Number of failed attempts
-        LastSuspiciousActivity    Time of the last suspicious event
-        LastSuccessfulLogin    Time of the last successful login
-        ThreatLevel    Current threat level
-        IpAttempts    Timeline of failed attempts
-
-        May Be save  in a separate file            
-         */
-        
-        
-        string  levelRisk;
-        bool highRisk = DetectBruteForce(ip.Value.FailedTimestamps, threshold);
-        bool mediumRisk = DetectBruteForce(ip.Value.FailedTimestamps, mediumThreshold, mediumWindowSeconds);
-        bool correlatedLogin = false;
-
-        if ((highRisk || mediumRisk) && ip.Value.FailedTimestamps.Count > 0 && ip.Value.LastSuspiciousActivity == null)
-            ip.Value.LastSuspiciousActivity = ip.Value.FailedTimestamps.Last();
-
-        if (ip.Value.LastSuspiciousActivity != null && ip.Value.LastSuccessfulLogin != null)
-        {
-            TimeSpan difference = ip.Value.LastSuccessfulLogin.Value - ip.Value.LastSuspiciousActivity.Value;
-            if (difference > TimeSpan.Zero && difference <= TimeSpan.FromHours(2))
-                correlatedLogin = true;
-            
-        }
-        
-        if (highRisk || correlatedLogin) levelRisk = "High Risk";
-        else if (mediumRisk) levelRisk = "Medium Risk";
-        else levelRisk = "Low Risk";
-    
-        Console.WriteLine($"{ip.Key}\t{ip.Value.FailedAttempts}\t\t{status}\t\t\t\t{levelRisk}\t\t{correlatedLogin}");
-    }
-}
-
-
 static bool DetectBruteForce(List<DateTime> attempts, int threshold, int windowSeconds = 60)
 {
-    for (int i = 0; i < attempts.Count; i++)
+    if (attempts.Count == 0) return false;
+    
+    DateTime lastAttempt = attempts[^1];
+    int count = 0;
+    
+    for (int i = attempts.Count - 1 ; i >= 0; i--)
     {
-        DateTime windowsStart = attempts[i];
-        int count = 0;
-        
-        for (int j = i; j < attempts.Count; j++)
-        { 
-            TimeSpan diff = attempts[j] - windowsStart; 
-            if (diff.TotalSeconds >= windowSeconds) 
-                break; 
+        TimeSpan diff = lastAttempt - attempts[i]; 
+        if (diff.TotalSeconds >= windowSeconds) 
+            break; 
             
-            count++;
-        }
-        
-        if(count >= threshold)
-            return true;
+        count++;
     }
     
-    return false;
+    return count >= threshold;
 }
 
-
-static string PrintLog(string line)
+static void PrintSummary(LogStatistics result)
 {
-    return line;
+    Console.WriteLine($"\nTotal events: {result.TotalEvents}\nSuccess Events: {result.SuccessEvents}\nFailed Events: {result.FailedEvents}\n");
+
+    var table = new Table().Border(TableBorder.Rounded).Title("Failed attempts by IP");
+
+    table.AddColumn("IP address");
+    table.AddColumn(new TableColumn("Attempts").RightAligned());
+    table.AddColumn("Brute Force Detector");
+    table.AddColumn("Threat Level");
+    table.AddColumn("Correlation");
+
+    foreach (var entry in result.IpChecks)
+    {
+        var (status, levelRisk, correlatedLogin) = EvaluateIp(entry.Value);
+
+        string statusColor = status == "Suspicious" ? "red" : "green";
+        string riskColor = levelRisk switch
+        {
+            "High Risk"   => "red",
+            "Medium Risk" => "yellow",
+            _             => "green"
+        };
+        string correlationText = correlatedLogin ? "[red]Yes[/]" : "No";
+
+        table.AddRow(
+            entry.Key,
+            entry.Value.FailedAttempts.ToString(),
+            $"[{statusColor}]{status}[/]",
+            $"[{riskColor}]{levelRisk}[/]",
+            correlationText);
+    }
+
+    AnsiConsole.Write(table);
+}
+
+static (string Status, string LevelRisk, bool CorrelatedLogin) EvaluateIp(IpSecurityInfo info)
+{
+    bool correlatedLogin = false;
+    if (info.LastSuspiciousActivity != null && info.LastSuccessfulLogin != null)
+    {
+        TimeSpan difference = info.LastSuccessfulLogin.Value - info.LastSuspiciousActivity.Value;
+        correlatedLogin = difference > TimeSpan.Zero && difference <= TimeSpan.FromHours(2);
+    }
+
+    string status = info.HighRiskDetected || info.MediumRiskDetected ? "Suspicious" : "Normal";
+
+    string levelRisk;
+    if (info.HighRiskDetected || correlatedLogin) levelRisk = "High Risk";
+    else if (info.MediumRiskDetected) levelRisk = "Medium Risk";
+    else levelRisk = "Low Risk";
+
+    return (status, levelRisk, correlatedLogin);
 }
 
 static string? ExtractIp(string line)
