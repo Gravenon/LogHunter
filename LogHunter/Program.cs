@@ -1,16 +1,26 @@
 ﻿using LogHunter;
 using System.Net;
 using Spectre.Console;
+using System.Globalization;
 
 Console.WriteLine("Hello, its a LogHunter v0.3\nWelcome to the LogHunter console app!\nI'm Ready To Work!\n");
 
-string pathFile = @"/Users/dnitrijsburlakovs/RiderProjects/LogHunter/LogHunter/test_auth.log"; 
 const int threshold = 5;
+
+if (args.Length == 0)
+{
+    Console.WriteLine("Usage: LogHunter <path-to-log>");
+    return;
+}
+
+string pathFile  = args[0];
 
 string[] lines = ReadLogFile(pathFile);
 var stats = ProcessLogs(lines);
-PrintSummary(stats);
 
+UpdateThreatLevels(stats.IpChecks, stats.LastLogTime);
+
+PrintSummary(stats);
 
 static string[] ReadLogFile(string filename)
 {
@@ -44,6 +54,8 @@ static LogStatistics ProcessLogs(string[] readLines)
             string? ip = ExtractIp(line);
             DateTime date = ExtractDate(line);
             
+            if(date > stats.LastLogTime) stats.LastLogTime = date;
+            
             if (string.IsNullOrWhiteSpace(ip))
                 continue;
             
@@ -56,24 +68,25 @@ static LogStatistics ProcessLogs(string[] readLines)
             ipInfo.FailedTimestamps.Add(date);
             
             bool detectCheck = DetectBruteForce(ipInfo.FailedTimestamps, threshold);
-            if (detectCheck && !ipInfo.HighRiskDetected)
+            if (detectCheck)
             {
                 ipInfo.HighRiskDetected = true;
                 ipInfo.LastSuspiciousActivity =  date;
+                ipInfo.LastThreatActivity = date;
             }
-            else if (!detectCheck)
+            else
             {
                 ipInfo.HighRiskDetected = false;
             }
 
             bool mediumDetectCheck = DetectBruteForce(ipInfo.FailedTimestamps, mediumThreshold, mediumWindowSeconds);
-
-            if (mediumDetectCheck && !ipInfo.MediumRiskDetected)
+            if (mediumDetectCheck)
             {
                 ipInfo.MediumRiskDetected = true;
                 ipInfo.LastSuspiciousActivity = date;
+                ipInfo.LastThreatActivity = date;
             }
-            else if (!mediumDetectCheck)
+            else
             {
                 ipInfo.MediumRiskDetected = false;
             }
@@ -86,6 +99,8 @@ static LogStatistics ProcessLogs(string[] readLines)
             string? ip = ExtractIp(line);
             DateTime date = ExtractDate(line);
             
+            if(date > stats.LastLogTime) stats.LastLogTime = date;
+            
             if (string.IsNullOrWhiteSpace(ip))
                 continue;
             
@@ -93,9 +108,18 @@ static LogStatistics ProcessLogs(string[] readLines)
             
             if(ipInfo == null)
                 continue;
-
+            
             ipInfo.SuccessfulTimestamps.Add(date);
             ipInfo.LastSuccessfulLogin = date;
+
+            if (ipInfo.LastSuspiciousActivity != null)
+            {
+                TimeSpan difference = date.Subtract(ipInfo.LastSuspiciousActivity.Value);
+                if (difference > TimeSpan.Zero && difference <= TimeSpan.FromHours(2))
+                {
+                    ipInfo.LastThreatActivity = date;
+                }
+            }
             
         }
     }
@@ -169,12 +193,37 @@ static (string Status, string LevelRisk, bool CorrelatedLogin) EvaluateIp(IpSecu
 
     string status = info.HighRiskDetected || info.MediumRiskDetected ? "Suspicious" : "Normal";
 
-    string levelRisk;
-    if (info.HighRiskDetected || correlatedLogin) levelRisk = "High Risk";
-    else if (info.MediumRiskDetected) levelRisk = "Medium Risk";
-    else levelRisk = "Low Risk";
-
+    string levelRisk = info.ThreatLevel;
+    
     return (status, levelRisk, correlatedLogin);
+}
+
+static void UpdateThreatLevel(IpSecurityInfo info, DateTime now)
+{
+    if(info.LastThreatActivity == null) return;
+
+    TimeSpan elapsed = now -  info.LastThreatActivity.Value;
+
+    if (elapsed.TotalDays < 7)
+    {
+        info.ThreatLevel = "High Risk";
+    }
+    else if (elapsed.TotalDays < 14)
+    {
+        info.ThreatLevel = "Medium Risk";
+    }
+    else
+    {
+        info.ThreatLevel = "Low Risk";
+    }
+}
+
+static void UpdateThreatLevels(Dictionary<string, IpSecurityInfo> ipChecks,  DateTime now)
+{
+    foreach (var entry in ipChecks)
+    {
+        UpdateThreatLevel(entry.Value, now);
+    }
 }
 
 static string? ExtractIp(string line)
@@ -201,6 +250,15 @@ static DateTime ExtractDate(string line)
     string dateString =  $"{parts[0]} {parts[1]} 2026 {parts[2]}"; 
     
     return DateTime.Parse(dateString);
+    
+    /*
+     *  string[] parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+          if (parts.Length < 3) return null;
+
+          string s = $"{parts[0]} {parts[1]} {DateTime.Now.Year} {parts[2]}";
+          return DateTime.TryParseExact(s, "MMM d yyyy HH:mm:ss",
+              CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : null;
+     */
 }
 
 static IpSecurityInfo? GetIpInfo(string ip, Dictionary<string, IpSecurityInfo> ipChecks)

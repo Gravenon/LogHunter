@@ -7,5 +7,7 @@ public class LogStatistics
     public int  SuccessEvents { get; set; }
     public int  FailedEvents { get; set; }
     
+    public DateTime LastLogTime { get; set; }
+    
     public Dictionary<string, IpSecurityInfo> IpChecks { get; set; } = new Dictionary<string, IpSecurityInfo>(); 
 }
